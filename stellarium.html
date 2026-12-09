@@ -97,6 +97,7 @@ hr{border:0;border-top:1px solid var(--edge);margin:0;width:100%}
       </div>
       <div class="field"><label for="gap">Gaps between treetops: <span id="gapTxt">50</span>%</label><input id="gap" type="range" min="0" max="100" step="5" value="50"><small>0% gives a flat edge exactly on the measured line.</small></div>
       <div class="field"><label for="tree">Tree line: <span id="treeTxt"></span></label><input id="tree" type="range" min="20" max="100" step="5" value="70"><small>Hills are wooded up to this share of their height and bare above it.</small></div>
+      <div class="field"><label for="minb">Night brightness in Stellarium: <span id="minbTxt">25</span>%</label><input id="minb" type="range" min="0" max="60" step="5" value="25"><small>Stellarium darkens the landscape at night. This sets the least it may darken to, so the trees stay visible. In Stellarium's Landscape tab, keep Minimal brightness on with "from landscape, if given" ticked.</small></div>
       <label class="check"><input type="checkbox" id="line"> Also draw the measured line in Stellarium</label>
       <div class="row"><button class="btn" id="seed" type="button">Different trees</button></div>
     </div>
@@ -110,9 +111,9 @@ hr{border:0;border-top:1px solid var(--edge);margin:0;width:100%}
         <button class="btn mini" id="vOut" type="button" aria-label="Zoom out">−</button>
         <button class="btn mini" id="vIn" type="button" aria-label="Zoom in">+</button>
         <label><input type="checkbox" id="vLine" checked style="width:18px;height:18px;accent-color:var(--line)"> Measured line</label>
-        <label for="vBright">Brightness <input id="vBright" type="range" min="1" max="6" step="0.25" value="2"></label>
+        <label for="vBright">Brightness <input id="vBright" type="range" min="0.2" max="2" step="0.05" value="1"></label>
       </div>
-      <small id="vNote">Drag to look around, scroll or pinch to zoom. This is the same panorama the package will contain, wrapped around you as Stellarium will show it. Brightness and the orange line only affect this view.</small>
+      <small id="vNote">Drag to look around, scroll or pinch to zoom. This is the same panorama the package will contain, wrapped around you as Stellarium will show it. The image is drawn at dusk brightness and Stellarium dims it at night; lower Brightness here to see roughly how that looks. Brightness and the orange line only affect this view.</small>
       <h2>Whole horizon, north at the left edge</h2>
       <canvas id="prev"></canvas>
       <small id="stats"></small>
@@ -152,13 +153,13 @@ function example(){
 var st={seed:load('ls.seed',11)||11,own:false};
 var saved=load('ls.text',null);
 if(typeof saved==='string'&&HS.parseHrz(saved).length){ $('txt').value=saved; st.own=true; } else $('txt').value=example();
-['name','style','size','gap','tree'].forEach(function(id){ var v=load('ls.'+id,null); if(v!=null) $(id).value=v; });
+['name','style','size','gap','tree','minb'].forEach(function(id){ var v=load('ls.'+id,null); if(v!=null) $(id).value=v; });
 $('line').checked=!!load('ls.line',false);
 
 function opts(){ return {style:$('style').value,seed:st.seed,gap:+$('gap').value/100,treeline:+$('tree').value/100}; }
 function msg(t,err){ var m=$('msg'); m.textContent=t||''; m.className=err?'err':''; }
 function labels(){
-  $('gapTxt').textContent=$('gap').value;
+  $('gapTxt').textContent=$('gap').value; $('minbTxt').textContent=$('minb').value;
   var t=+$('tree').value; $('treeTxt').textContent=t>=100?'trees to the top':t+'% of hill height';
   $('srcTag').textContent=st.own?'Your horizon':'Example horizon'; $('srcTag').className='tag'+(st.own?' own':'');
 }
@@ -295,6 +296,7 @@ $('txt').addEventListener('input',function(){ st.own=true; store('ls.text',this.
 ['style','size'].forEach(function(id){ $(id).addEventListener('change',function(){ store('ls.'+id,this.value); render(); }); });
 ['gap','tree'].forEach(function(id){ $(id).addEventListener('input',function(){ store('ls.'+id,this.value); labels(); later(); }); });
 $('name').addEventListener('input',function(){ store('ls.name',this.value); });
+$('minb').addEventListener('input',function(){ store('ls.minb',this.value); labels(); });
 $('line').addEventListener('change',function(){ store('ls.line',this.checked); });
 $('seed').addEventListener('click',function(){ st.seed=(st.seed*7+13)%100003; store('ls.seed',st.seed); render(); });
 window.addEventListener('resize',function(){ redraw(); later(); });
@@ -304,7 +306,7 @@ function download(blob,name){
   setTimeout(function(){URL.revokeObjectURL(url);},10000);
 }
 function build(kind){
-  var o=opts(); o.text=$('txt').value; o.size=+$('size').value; o.name=$('name').value; o.line=$('line').checked;
+  var o=opts(); o.text=$('txt').value; o.size=+$('size').value; o.name=$('name').value; o.line=$('line').checked; o.minBright=+$('minb').value/100;
   var slug=HS.slug(o.name);
   $('zipBtn').disabled=$('pngBtn').disabled=true; msg('Building the '+o.size+' × '+o.size/2+' image…');
   setTimeout(function(){
