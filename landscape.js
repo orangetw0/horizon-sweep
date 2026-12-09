@@ -30,31 +30,41 @@ function profileFromPoints(pts){
   f.max=-90; f.min=90; for(i=0;i<N;i++){ if(a[i]>f.max) f.max=a[i]; if(a[i]<f.min) f.min=a[i]; }
   return f;
 }
-// Draws ground and trees as layers of soft-edged foliage clumps. Every clump is kept below the horizon, so the
-// measured line is the envelope the treetops touch and nothing is drawn above it.
-// o: leftAz (azimuth at x=0), altTop, altBot (altitudes at top and bottom rows), style, seed, gap, treeline,
-//    flat (true for a flat chart such as the preview: shapes are not widened with altitude as the sky panorama needs)
+// Draws a spruce forest whose treetops touch the measured horizon. Trees are built bough by bough from soft, rotated
+// strokes: dark needles underneath, snow (or lit needles) on top. Nothing is drawn above the line.
+// o: leftAz (azimuth at x=0), altTop, altBot (altitudes at top and bottom rows), style ('snow' or 'summer'), seed, gap,
+//    treeline, flat (true for a flat chart such as the preview: shapes are not widened with altitude as the sky panorama needs)
 function drawLandscape(ctx,W,H,prof,o){
   var r=rng(o.seed||1), px=W/360, py=H/(o.altTop-o.altBot), TAU=Math.PI*2, i, u;
+  var snow=o.style!=='summer';
   function Y(al){return (o.altTop-al)*py;}
   function hU(u){return prof(u+o.leftAz);}
   function yLine(x){return Y(hU(x/px));}
   function stretch(al){return o.flat?1:1/Math.cos(Math.min(72,Math.max(0,al))*Math.PI/180);}
-  function sprite(rgb){ // one soft round clump: solid core fading to nothing
+  function sprite(rgb){ // one soft stroke: solid core fading to nothing
     var c=document.createElement('canvas'); c.width=c.height=64; var g=c.getContext('2d');
     var gr=g.createRadialGradient(32,32,0,32,32,32);
     gr.addColorStop(0,'rgba('+rgb+',1)'); gr.addColorStop(0.6,'rgba('+rgb+',1)'); gr.addColorStop(0.84,'rgba('+rgb+',0.55)'); gr.addColorStop(1,'rgba('+rgb+',0)');
     g.fillStyle=gr; g.fillRect(0,0,64,64); return c;
   }
-  var S_BASE=sprite('26,40,33'), S_HAZE=sprite('29,42,40'), S_HI=sprite('56,82,68'), S_SH=sprite('10,16,13'), S_RHI=sprite('98,106,110'), S_RSH=sprite('20,24,28'), S_MASS=sprite('19,29,24');
-  var TINT=[[S_BASE,S_HI],[sprite('23,37,36'),sprite('50,76,74')],[sprite('30,40,29'),sprite('56,74,56')]];
+  // three depths: 0 far and hazy, 1 middle, 2 near and crisp. d dark needles, m mid needles, l snow or lit tops, la its strength
+  var PAL=(snow?[['58,64,69','68,74,79','104,110,117',0.5],['40,46,48','54,61,62','132,138,145',0.7],['25,30,31','43,50,50','168,173,180',0.85]]
+               :[['30,43,40','38,53,48','58,78,68',0.4],['21,34,28','31,47,38','60,88,68',0.5],['14,24,19','26,41,31','70,100,76',0.55]])
+    .map(function(p){return {d:sprite(p[0]),m:sprite(p[1]),l:sprite(p[2]),la:p[3]};});
+  var S_MASS=sprite(snow?'30,35,37':'15,23,19'), S_GHI=sprite(snow?'178,183,190':'30,40,28'), S_GSH=sprite(snow?'92,97,106':'9,12,9'),
+      S_RHI=sprite(snow?'192,197,203':'98,106,110'), S_RSH=sprite(snow?'84,90,99':'20,24,28');
   var minR=Math.max(0.7,py*0.05);
-  function stamp(sp,x,y,rx,ry,a){
+  // mode 0: tree stroke, dropped if it would cross the line (a bough cut short). mode 1: shading, slid down under the line.
+  function stamp(sp,x,y,rx,ry,rot,a,mode){
     if(rx<minR) rx=minR; if(ry<minR) ry=minR;
-    var lim=Math.max(yLine(x-rx*0.8),yLine(x),yLine(x+rx*0.8))+ry*0.9; if(y<lim) y=lim;
-    ctx.globalAlpha=a; ctx.drawImage(sp,x-rx,y-ry,2*rx,2*ry);
-    if(x-rx<0) ctx.drawImage(sp,x-rx+W,y-ry,2*rx,2*ry);
-    if(x+rx>W) ctx.drawImage(sp,x-rx-W,y-ry,2*rx,2*ry);
+    var cs=Math.cos(rot), sn=Math.sin(rot), ex=Math.abs(cs)*rx+Math.abs(sn)*ry, ey=Math.abs(sn)*rx+Math.abs(cs)*ry;
+    var lim=Math.max(yLine(x-ex*0.8),yLine(x),yLine(x+ex*0.8))+ey*0.88;
+    if(y<lim){ if(!mode&&lim-y>ey*0.5) return; y=lim; }
+    ctx.globalAlpha=a;
+    for(var w=-1;w<=1;w++){
+      if(w===-1&&x+ex<=W) continue; if(w===1&&x-ex>=0) continue;
+      ctx.setTransform(cs,sn,-sn,cs,x+w*W,y); ctx.drawImage(sp,-rx,-ry,2*rx,2*ry);
+    }
   }
   var n=Math.min(Math.max(W,720),2880);
   function under(drop){
@@ -64,7 +74,6 @@ function drawLandscape(ctx,W,H,prof,o){
   }
   function zero(){return 0;}
   var G0=o.gap==null?0.5:Math.max(0,Math.min(1,o.gap));   // 0 = flat edge on the line, 1 = deepest gaps between treetops
-  // Tree line: above it the hills are bare, below it they are wooded. cU is the top of the canopy at each azimuth.
   // Bare ground is only believable on gentle, hill-like stretches: anything steep or very high is treated as tall nearby trees.
   var TL=o.treeline==null?1:o.treeline, lo=Math.max(0,prof.min), hi=Math.min(prof.max,40), bare=TL<1&&hi-lo>1, T0=lo+(hi-lo)*TL;
   var q1=r()*TAU,q2=r()*TAU,q3=r()*TAU, tAmp=Math.min(2,(hi-lo)*0.08), hill=new Float32Array(360), j0, k0;
@@ -73,129 +82,97 @@ function drawLandscape(ctx,W,H,prof,o){
     var raw=new Float32Array(360);
     for(j0=0;j0<360;j0++){ var smax=0; for(k0=-6;k0<=6;k0++){ var sl0=Math.abs(hU(j0+k0+1)-hU(j0+k0-1))/2; if(sl0>smax) smax=sl0; }
       raw[j0]=(1-sstep(0.5,0.9,smax))*(1-sstep(32,42,hU(j0))); }
-    for(j0=0;j0<360;j0++){ var acc=0; for(k0=-4;k0<=4;k0++) acc+=raw[(j0+k0+360)%360]; hill[j0]=acc/9; }
+    for(j0=0;j0<360;j0++){ var acc0=0; for(k0=-4;k0<=4;k0++) acc0+=raw[(j0+k0+360)%360]; hill[j0]=acc0/9; }
   }
   function hillAt(u){ var x=((u%360)+360)%360, i0=Math.floor(x), t=x-i0; return hill[i0]+(hill[(i0+1)%360]-hill[i0])*t; }
   function treeTop(u){ if(!bare) return 1e9; var a=u*Math.PI/180; return T0+tAmp*(Math.sin(3*a+q1)+0.6*Math.sin(11*a+q2)+0.4*Math.sin(29*a+q3))+(1-hillAt(u))*200; }
-  function cU(u){ return Math.min(hU(u),treeTop(u)); }
-  function Gf(u){ return cU(u)<hU(u)-0.05?Math.max(G0,0.5):G0; }   // trees standing in front of a bare slope always keep their shape
-  function fillDrop(u){return relief(u)*3.2*Gf(u);}
-  // Near steep steps the solid mass is pulled back sideways, so the step is edged by lumpy tree crowns instead of a straight wall.
-  var EN=1440, ero=null;
-  function eU(u){ var x=((u%360)+360)%360*EN/360, i0=Math.floor(x), t=x-i0; i0%=EN; return ero[i0]+(ero[(i0+1)%EN]-ero[i0])*t; }
-  function forestTop(u){ return Math.min(ero?eU(u):1e9,cU(u)-fillDrop(u)); }
-  function forestDrop(u){return hU(u)-forestTop(u);}
-  ctx.save(); under(zero); ctx.clip();   // safety net only; clumps already stay below the line
-
-  // 1. forest mass and ground: one continuous dark gradient, set a little below the line so treetops stand clear of it
+  function cU(u){ return Math.min(hU(u),treeTop(u)); }   // top of the canopy at each azimuth
+  function Gf(u){ return cU(u)<hU(u)-0.05?Math.max(G0,0.5):G0; }
   var p1=r()*TAU,p2=r()*TAU,p3=r()*TAU;
   function relief(u){ var h=Math.max(cU(u),2), a=u*Math.PI/180;
     return Math.min(9,Math.max(1,h*0.16))*(0.85+0.12*Math.sin(5*a+p1)+0.08*Math.sin(17*a+p2)+0.06*Math.sin(41*a+p3)); }
+  function fillDrop(u){return relief(u)*2.6*Gf(u);}
+  // Near steep steps the dark backing is pulled back sideways, so the step is edged by boughs instead of a straight wall.
+  var EN=1440, ero=null;
   if(G0>0){ ero=new Float32Array(EN);
     for(var e0=0;e0<EN;e0++){ var ue=e0*360/EN, ce=cU(ue), ew=Math.min(8,G0*2*Math.min(4,relief(ue)*0.45)*stretch(ce)), mn=ce;
       for(var v0=0.25;v0<=ew;v0+=0.25){ var c1=cU(ue+v0), c2=cU(ue-v0); if(c1<mn) mn=c1; if(c2<mn) mn=c2; }
       ero[e0]=mn; } }
-  var top=Math.max(prof.max,5), span=o.altTop-o.altBot, g=ctx.createLinearGradient(0,Y(o.altTop),0,Y(o.altBot));
-  function st(al,c){ g.addColorStop(Math.min(1,Math.max(0,(o.altTop-al)/span)),c); }
-  st(top,'rgb(20,31,26)'); st(top*0.4,'rgb(17,26,22)'); st(0,'rgb(14,21,17)'); st(-8,'rgb(16,20,14)'); st(-90,'rgb(9,11,9)');
+  function eU(u){ var x=((u%360)+360)%360*EN/360, i0=Math.floor(x), t=x-i0; i0%=EN; return ero[i0]+(ero[(i0+1)%EN]-ero[i0])*t; }
+  function forestTop(u){ return Math.min(ero?eU(u):1e9,cU(u)-fillDrop(u)); }
+  function forestDrop(u){return hU(u)-forestTop(u);}
+  var g1=r()*TAU,g2=r()*TAU;
+  function groundTop(u){ var a=u*Math.PI/180; return 1.2+1.0*Math.sin(3*a+g1)+0.6*Math.sin(8*a+g2); }
+
+  ctx.save(); under(zero); ctx.clip();   // safety net only; strokes already stay below the line
+
+  // 1. bare hillside behind the trees, where the horizon is gentle enough to be one
+  var span=o.altTop-o.altBot, g;
+  function grad(stops){ g=ctx.createLinearGradient(0,Y(o.altTop),0,Y(o.altBot)); stops.forEach(function(s){ g.addColorStop(Math.min(1,Math.max(0,(o.altTop-s[0])/span)),s[1]); }); return g; }
   if(bare){
-    // distant bare hillside: slightly lighter and bluer than the trees, lit softly from the left
-    var hg=ctx.createLinearGradient(0,Y(hi),0,Y(Math.max(lo,T0-6)));
-    hg.addColorStop(0,'rgb(58,66,72)'); hg.addColorStop(1,'rgb(30,38,40)');
-    under(function(u){ var dd=treeTop(u)-hU(u); return dd>0?dd*8:0; }); ctx.fillStyle=hg; ctx.fill();   // only where the hill rises above the tree line
+    under(function(u){ var dd=treeTop(u)-hU(u); return dd>0?dd*8:0; });
+    ctx.fillStyle=grad(snow?[[hi,'rgb(156,161,169)'],[Math.max(lo,T0-6),'rgb(116,121,130)']]:[[hi,'rgb(58,66,72)'],[Math.max(lo,T0-6),'rgb(30,38,40)']]); ctx.fill();
     for(u=0;u<360;u+=0.7){
       var hh=hU(u), tt=treeTop(u); if(hh<tt+0.3) continue;
       var sl=hU(u+1.2)-hU(u-1.2), lit=sl>0, am=Math.min(0.3,0.05+Math.abs(sl)*0.09), dir=sl>0?-1:1, ss=stretch(hh);
       for(var kk=0;kk<9;kk++){ var al0=hh-0.5-kk*(1+0.5*r()); if(al0<tt-1.5) break;
-        stamp(lit?S_RHI:S_RSH,(u+dir*kk*(0.5+0.5*r()))*px,Y(al0),(1+0.8*r())*px*ss,(0.7+0.5*r())*py,am/(1+0.35*kk)); }
+        stamp(lit?S_RHI:S_RSH,(u+dir*kk*(0.5+0.5*r()))*px,Y(al0),(1+0.8*r())*px*ss,(0.7+0.5*r())*py,0,am/(1+0.35*kk),1); }
     }
-    ctx.globalAlpha=1;
   }
-  under(forestDrop); ctx.fillStyle=g; ctx.fill();
-  for(u=0;u<360;u+=0.35){ var hb=forestTop(u), sb=stretch(hb); stamp(S_MASS,u*px,Y(hb)+py*0.15,0.55*px*sb,0.5*py,1); }
+  // 2. the dark interior of the forest, set below the line so treetops stand clear of it
+  var top=Math.max(prof.max,5);
+  ctx.setTransform(1,0,0,1,0,0); ctx.globalAlpha=1;
+  under(forestDrop); ctx.fillStyle=grad(snow?[[top,'rgb(34,39,41)'],[0,'rgb(22,26,27)']]:[[top,'rgb(18,27,22)'],[0,'rgb(11,16,13)']]); ctx.fill();
+  for(u=0;u<360;u+=0.35){ var hb=forestTop(u), sb=stretch(hb); stamp(S_MASS,u*px,Y(hb)+py*0.15,0.55*px*sb,0.5*py,0,1,1); }
+  // 3. the ground: snow (or dark turf) from the nadir up to a gently rolling edge
+  ctx.setTransform(1,0,0,1,0,0); ctx.globalAlpha=1;
+  ctx.beginPath(); ctx.moveTo(-4,H+4);
+  for(i=0;i<=720;i++){ u=i/2; ctx.lineTo(u*px,Y(Math.min(groundTop(u),hU(u)))); }
+  ctx.lineTo(W+4,H+4); ctx.closePath();
+  ctx.fillStyle=grad(snow?[[3,'rgb(140,146,155)'],[-6,'rgb(152,158,166)'],[-35,'rgb(122,127,136)'],[-90,'rgb(88,92,100)']]:[[3,'rgb(20,27,18)'],[-30,'rgb(15,20,13)'],[-90,'rgb(9,11,8)']]); ctx.fill();
+  for(i=0;i<260;i++){ var ug=r()*360, ag=groundTop(ug)-1.5-Math.pow(r(),1.6)*70, sz=2+7*r();
+    stamp(r()<0.5?S_GHI:S_GSH,ug*px,Y(ag),sz*px*(1+Math.abs(ag)/40),sz*py*0.16,(r()-0.5)*0.25,0.06+0.1*r(),1); }
 
-  // 2. trees
-  function broadleaf(x,ty,hp,hw,sp,shade,hi){ hi=hi||S_HI;
-    var ch=hp*0.78, lobes=4+Math.floor(r()*3)+Math.min(7,Math.floor(hp/py/4)), ls=Math.sqrt(5/lobes), L=[], j, q;
-    L.push([x+(r()-0.5)*hw*0.3, ty+ch*0.3*ls, hw*0.55*ls, ch*0.3*ls]);
-    for(j=1;j<lobes;j++){ var a=r()*TAU, d=(0.3+0.55*r())*(1-0.35*ls); L.push([x+Math.cos(a)*hw*d, ty+ch*(0.55+0.42*Math.sin(a)*d), hw*(0.38+0.2*r())*ls, ch*(0.2+0.1*r())*ls]); }
-    for(q=0;q<3;q++) stamp(sp,x+(r()-0.5)*hw*0.3,ty+ch*0.8+hp*0.12*q/2,hw*0.16,hp*0.07,1);   // trunk
-    for(j=0;j<lobes;j++){ var l=L[j];
-      stamp(sp,l[0],l[1],l[2]*0.7,l[3]*0.7,1);
-      for(q=0;q<20;q++){ var a2=r()*TAU, d2=Math.sqrt(r()), s=0.14+0.16*r();
-        stamp(sp,l[0]+Math.cos(a2)*d2*l[2]*(1-s*0.5),l[1]+Math.sin(a2)*d2*l[3]*(1-s*0.5),l[2]*s,l[3]*s,1); } }
-    if(!shade) return;
-    for(j=0;j<lobes;j++){ var m=L[j];
-      for(q=0;q<5;q++){ var s2=0.2+0.22*r(); stamp(S_SH,m[0]+m[2]*(0.05+0.5*r()),m[1]+m[3]*(0.1+0.5*r()),m[2]*s2,m[3]*s2,0.28); }
-      for(q=0;q<10;q++){ var s3=0.1+0.12*r(); stamp(hi,m[0]-m[2]*(0.05+0.5*r()),m[1]-m[3]*(0.1+0.5*r()),m[2]*s3,m[3]*s3,0.14+0.2*r()); } }
-  }
-  function conifer(x,ty,hp,hw,sp,shade,hi){ hi=hi||S_HI;
-    var Lv=20+Math.floor(r()*9), tiers=6+Math.floor(r()*4), lean=(r()-0.5)*hw*0.25, step=hp/Lv, j;
-    for(j=0;j<Lv;j++){
-      var t=(j+0.5)/Lv, f=(t*tiers)%1, w=hw*(0.04+0.96*Math.pow(t,0.9))*(0.55+0.45*f), y=ty+t*hp*0.94, cx=x+lean*t;
-      stamp(sp,cx,y,w*0.55,step*1.5,1);
-      var wl=w*(0.75+0.5*r()), wr=w*(0.75+0.5*r());
-      stamp(sp,cx-wl*0.6,y+wl*0.1,wl*0.5,step*1.1+wl*0.07,0.9);
-      stamp(sp,cx+wr*0.6,y+wr*0.1,wr*0.5,step*1.1+wr*0.07,0.9);
-      if(shade&&j>1){
-        stamp(S_SH,cx+wr*0.45,y+step*0.6,wr*0.45,step*1.1,0.35);
-        stamp(hi,cx-wl*0.5,y-step*0.15,wl*0.42,step*0.7,(f>0.4?0.2:0.1)+0.18*r());
+  // 4. trees
+  function spruce(u0,tip,base,hw,lv,spanD){
+    var P=PAL[lv], Ht=Math.max(1,tip-base), bottom=Math.max(base,tip-spanD), step=(lv===2?1.0:lv===1?1.4:1.9)*Math.max(1,Ht/34);
+    var lean=(r()-0.5)*0.05, nb=lv===0?2:3, nlev=Math.max(1,Math.floor((tip-bottom)/step)), j, side, k2;
+    for(j=nlev;j>=0;j--){   // lowest whorl first, so each higher bough lies over the one below
+      var a=tip-(j+0.2+0.4*r())*step, t=Math.max(0,(tip-a)/Ht), half=hw*(0.03+0.97*Math.pow(t,0.8)), st=stretch(a), xc=(u0+lean*(tip-a)*st)*px, y=Y(a);
+      stamp(P.d,xc,y,Math.max(half*0.45*st*px,minR),step*py*1.1,0,1,0);
+      for(side=-1;side<=1;side+=2){
+        if(j>2&&r()<0.12) continue;
+        // a bough leaves the trunk nearly level and droops more toward its tip
+        var len=half*(0.5+0.8*r()), droop=0.18+0.35*t+0.3*r(), dx=len*st*px, dy=len*droop*py, seg=Math.sqrt(dx*dx+dy*dy)/nb;
+        for(k2=0;k2<nb;k2++){ var f=(k2+0.55)/nb, bx=xc+side*dx*f, by=y+dy*f*f*1.25, rot=side*Math.atan2(2.5*dy*f,dx), th=step*py*(0.95-0.4*f);
+          stamp(r()<0.35?P.m:P.d,bx,by,seg*0.95,th,rot,1,0);
+          // snow lies in short clumps on top of the bough, heavier toward the outside
+          if(r()<0.3+0.4*f) stamp(P.l,bx+side*seg*(r()-0.3)*0.5,by-th*0.45,seg*(0.45+0.45*r()),th*(0.2+0.16*r()),rot,P.la*(0.45+0.55*r()),0); }
       }
     }
-    stamp(sp,x+lean,ty+hp*0.97,hw*0.07,hp*0.05,1);
   }
-  function row(back){
+  // azimuth spacing at which neighbouring crowns meet about tg degrees below their tips
+  function spacing(u,hw,Hv){ var tg=relief(u)*(0.45+1.3*G0), t=Math.min(1,tg/Hv); return 2*hw*(0.03+0.97*Math.pow(t,0.8)); }
+  function skyline(lv,drop){
     u=r()*2;
-    while(u<360){
-      var h=cU(u), G=Gf(u), Gs=Math.max(G,0.4), Hd=relief(u)*(1.5+1.4*r())*(0.7+0.6*Gs);
-      var con=o.style==='conifer'?true:(o.style==='broadleaf'?false:r()<0.55);
-      var wd=Hd*(con?0.3+0.1*r():0.62+0.28*r());
-      var tip=back?h-Hd*(0.12+0.25*r())*2*G:h-(r()<0.3?Hd*0.1*r():0);
-      var wAz=wd*stretch(tip), x=u*px;
-      var edge=Math.min(cU(u-wAz*0.5),cU(u+wAz*0.5))<h-Hd*0.6;   // a steep step under this tree: left to the flank trees below
-      var tn=TINT[Math.floor(r()*3)];
-      if(!edge) (con?conifer:broadleaf)(x,Y(tip),Hd*py,wAz*px/2,back?S_HAZE:tn[0],!back,tn[1]);
-      u+=wAz*(back?0.4+0.35*r():0.36+0.34*r())*(0.75+0.5*Gs);
-    }
+    while(u<360){ var c=cU(u), Hv=Math.max(3,c+2), hw=Hv*(0.12+0.1*r());
+      spruce(u,c-relief(u)*G0*drop*r(),-2,hw,lv,Math.max(12,relief(u)*4.5));
+      u+=Math.max(0.5,spacing(u,hw,Hv)*stretch(c)*(0.75+0.5*r())); }
   }
-  row(true); row(false);
-  // Steep steps read as the side of tall trees: conifers stacked up the step, each with the foot of its outer boughs on the
-  // measured line and its tip set back inside, so the edge is a run of tree flanks rather than a wall.
-  var fdu=0.2, acc=0, fu;
-  for(fu=0;fu<360;fu+=fdu){
-    var ca=cU(fu), cb=cU(fu+fdu), rise=cb-ca;
-    if(Math.abs(rise)*py<2.2*fdu*px){ acc=0; continue; }
-    acc+=Math.abs(rise);
-    var dirF=rise>0?1:-1, ub=fu+fdu*0.5, ab=(ca+cb)/2, inside=ub+dirF*2.5, HdF=Math.max(2.5,relief(inside)*(1.7+1.1*r()));
-    if(acc<HdF*0.42) continue;
-    acc=0;
-    var hwF=HdF*(0.19+0.07*r())*stretch(ab), axis=ub+dirF*hwF, tipF=Math.min(ab+HdF,cU(axis)-0.15,cU(axis+dirF*hwF*0.6)-0.15), H2=tipF-ab;
-    if(H2<1.5) continue;
-    var tf=TINT[Math.floor(r()*3)]; conifer(axis*px,Y(tipF),H2*py,Math.min(hwF,H2*0.3*stretch(ab))*px,tf[0],true,tf[1]);
+  skyline(0,1.2); skyline(1,0.5);
+  for(var k=0;k<3;k++){            // lower trees inside the forest, for depth
+    u=r()*5;
+    while(u<360){ var cm=cU(u), tipM=cm*(0.3+0.5*r()); if(tipM>groundTop(u)+4) spruce(u,tipM,-2,(tipM+2)*(0.15+0.05*r()),1,16); u+=7+8*r(); }
   }
-  if(bare){ // a few stragglers thinning out above the tree line
-    u=r()*4;
-    while(u<360){ var hs=hU(u), ts=treeTop(u);
-      if(hs>ts+1.2){ var up=Math.min(5,hs-ts-0.8)*Math.pow(r(),1.8), Hs=relief(u)*(0.7+0.7*r()), cs=o.style==='broadleaf'?false:(o.style==='conifer'?true:r()<0.7);
-        var ws=Hs*(cs?0.34:0.7)*stretch(ts+up); (cs?conifer:broadleaf)(u*px,Y(ts+up),Hs*py,ws*px/2,S_BASE,true,S_HI); }
-      u+=1.2+4*r();
-    }
-  }
-
-  // 3. the forest itself: further rows of whole trees stepping down the slope, each row a little darker as it gets nearer,
-  //    so the mass under the skyline is made of trees rather than a flat wall
-  var TR=[[26,40,33],[23,37,36],[30,40,29]], DEPTH=[];
-  for(var dk=1;dk<=4;dk++){ DEPTH.push(TR.map(function(c){ var fm=1-0.1*dk; return sprite(Math.round(c[0]*fm)+','+Math.round(c[1]*fm)+','+Math.round(c[2]*fm)); })); }
-  for(var k=1;k<=8;k++){
-    u=r()*3;
-    while(u<360){
-      var c2=cU(u), R=relief(u), Hd2=R*(1.5+1.3*r()), al=c2-R*(1.1*k+0.7*r()), con2=o.style==='conifer'?true:(o.style==='broadleaf'?false:r()<0.55);
-      var wAz2=Hd2*(con2?0.3+0.1*r():0.62+0.28*r())*stretch(al), ti=Math.floor(r()*3);
-      if(al>1.2) (con2?conifer:broadleaf)(u*px,Y(al),Hd2*py,wAz2*px/2,DEPTH[Math.min(3,k-1)][ti],true,TINT[ti][1]);
-      u+=wAz2*(0.5+0.45*r());
-    }
-  }
-  ctx.globalAlpha=1; ctx.restore();
+  u=r()*6;                         // near trees, drawn whole from the ground to the line
+  while(u<360){ var cn=cU(u);
+    if(cn>6){ var bs=-3+4*r(), tn=cn-0.1-relief(u)*G0*0.3*r(); spruce(u,tn,bs,(tn-bs)*(0.15+0.05*r()),2,999); }
+    u+=9+9*r(); }
+  for(i=0;i<34;i++){               // young trees at the forest edge and out on the open ground
+    var us=r()*360, cs2=cU(us), far=i<22, ts=far?2+9*r():-4-16*r(), hs=far?3+5*r():4+6*r();
+    if(far&&ts>cs2-3) continue;
+    spruce(us,ts,ts-hs,hs*0.22,2,999); }
+  ctx.setTransform(1,0,0,1,0,0); ctx.globalAlpha=1; ctx.restore();
 }
 /*LS-END*/
 var CRCT=null;
@@ -223,7 +200,7 @@ function zipStore(files){ // uncompressed zip; the PNG is already compressed
 function slug(name){ return (String(name||'').trim().replace(/[^A-Za-z0-9]+/g,'_').replace(/^_+|_+$/g,'')||'horizon').slice(0,40); }
 function landscapeIni(name,showLine,minB){
   var nm=String(name||'').replace(/[\r\n]/g,' ').trim()||'My Horizon';
-  return ['[landscape]','name = '+nm,'author = Horizon Sweep','description = Measured horizon with generated wooded hills. Azimuths are from true north.',
+  return ['[landscape]','name = '+nm,'author = Horizon Sweep','description = Measured horizon with a generated spruce forest. Azimuths are from true north.',
     'type = spherical','maptex = horizon.png','angle_rotatez = 0','polygonal_horizon_list = horizon.txt','polygonal_horizon_list_mode = azDeg_altDeg','polygonal_angle_rotatez = 0']
     .concat(['minimal_brightness = '+(minB==null?0.25:Math.max(0,Math.min(1,minB))).toFixed(2)],showLine?['horizon_line_color = 1.0,0.6,0.0']:[]).join('\r\n')+'\r\n';
 }

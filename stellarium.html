@@ -70,7 +70,7 @@ hr{border:0;border-top:1px solid var(--edge);margin:0;width:100%}
     <h1>Horizon Sweep Landscape Generator</h1>
     <a href="./">Back to the camera app</a>
   </header>
-  <p class="lede">Turn a horizon file into a Stellarium landscape: a transparent night panorama of wooded hills that follows your measured skyline, with its <code>landscape.ini</code>, zipped and ready to install. Everything runs in this browser; your file is not uploaded anywhere.</p>
+  <p class="lede">Turn a horizon file into a Stellarium landscape: a transparent panorama of a spruce forest whose treetops follow your measured skyline, with its <code>landscape.ini</code>, zipped and ready to install. Everything runs in this browser; your file is not uploaded anywhere.</p>
 
   <div class="grid">
     <div class="panel">
@@ -92,7 +92,7 @@ hr{border:0;border-top:1px solid var(--edge);margin:0;width:100%}
       <h2>2. Look</h2>
       <div class="field"><label for="name">Landscape name</label><input id="name" type="text" value="My Horizon" maxlength="40" autocomplete="off"></div>
       <div class="row">
-        <div class="field"><label for="style">Trees</label><select id="style"><option value="mixed">Mixed forest</option><option value="conifer">Conifers</option><option value="broadleaf">Broadleaf</option></select></div>
+        <div class="field"><label for="style">Trees</label><select id="style"><option value="snow">Snowy spruce forest</option><option value="summer">Summer spruce forest</option></select></div>
         <div class="field"><label for="size">Image size</label><select id="size"><option value="2048">2048 × 1024</option><option value="4096" selected>4096 × 2048</option><option value="8192">8192 × 4096</option></select></div>
       </div>
       <div class="field"><label for="gap">Gaps between treetops: <span id="gapTxt">50</span>%</label><input id="gap" type="range" min="0" max="100" step="5" value="50"><small>0% gives a flat edge exactly on the measured line.</small></div>
@@ -154,6 +154,7 @@ var st={seed:load('ls.seed',11)||11,own:false};
 var saved=load('ls.text',null);
 if(typeof saved==='string'&&HS.parseHrz(saved).length){ $('txt').value=saved; st.own=true; } else $('txt').value=example();
 ['name','style','size','gap','tree','minb'].forEach(function(id){ var v=load('ls.'+id,null); if(v!=null) $(id).value=v; });
+if($('style').selectedIndex<0) $('style').selectedIndex=0;
 $('line').checked=!!load('ls.line',false);
 
 function opts(){ return {style:$('style').value,seed:st.seed,gap:+$('gap').value/100,treeline:+$('tree').value/100}; }
