@@ -239,6 +239,26 @@ hr{border:0;border-top:1px solid var(--edge);margin:0;width:100%}
     <button class="btn" id="dlBtn" type="button">Download</button>
     <button class="btn" id="copyBtn" type="button">Copy text</button>
   </div>
+  <hr>
+  <div class="field">
+    <label for="lsName">Stellarium landscape</label>
+    <small>Builds a tree line whose top edge is exactly the horizon in the file above, as a transparent panorama with its landscape.ini, zipped ready to install.</small>
+    <div class="row">
+      <input id="lsName" type="text" value="My Horizon" maxlength="40" autocomplete="off" aria-label="Landscape name" style="height:44px;border-radius:10px;border:1px solid var(--edge);background:#0c0d10;color:var(--ink);font:16px var(--font);padding:0 10px;flex:1;min-width:150px">
+      <select id="lsStyle" aria-label="Tree type" style="width:auto"><option value="mixed">Mixed forest</option><option value="conifer">Conifers</option><option value="broadleaf">Broadleaf</option></select>
+      <select id="lsSize" aria-label="Image size" style="width:auto"><option value="4096">4096 × 2048</option><option value="2048">2048 × 1024</option></select>
+    </div>
+    <label class="check"><input type="checkbox" id="lsLine"> Also draw the measured line in Stellarium</label>
+    <canvas id="lsPrev" style="width:100%;height:120px;display:block;border-radius:8px;border:1px solid var(--edge)"></canvas>
+    <div class="row">
+      <button class="btn go" id="lsBuild" type="button">Build landscape package</button>
+      <button class="btn" id="lsPng" type="button" disabled>Save image only</button>
+      <button class="btn" id="lsSeed" type="button">Different trees</button>
+    </div>
+    <small id="lsInfo"></small>
+    <small>In Stellarium: Sky and viewing options (F4) → Landscape → Add/remove landscapes → Install a new landscape from a ZIP archive. North is already aligned: the image's left edge is due east, which is what Stellarium expects with no rotation.</small>
+  </div>
+  <hr>
   <small style="color:var(--dim);font-size:13px;line-height:1.4">Format: one line per point, azimuth then altitude in degrees, separated by a space, azimuth from true north. In NINA: Options → General → Astrometry → Custom horizon.</small>
 </div>
 
@@ -382,10 +402,166 @@ function buildHrz(step,smooth,useMax,clamp){
 }
 function refreshExport(){
   var txt=buildHrz(+$('stepSel').value,$('smoothChk').checked,$('maxChk').checked,$('clampChk').checked);
-  $('expTxt').value=txt;
+  $('expTxt').value=txt; refreshLandscape();
   var c=coverage();
   $('expInfo').textContent=c+' of 360° measured'+(c<360?'. Missing parts are filled with a straight line between the nearest measured points.':'.')+
     (manualOffset!=null?' Heading set from a known target.':(compassOffset!=null?' Compass heading with declination '+decl.toFixed(1)+'°.':' Warning: no compass heading, azimuths are relative to where the page started.'));
+}
+/*LS-BEGIN*/
+function rng(seed){return function(){seed|=0;seed=seed+0x6D2B79F5|0;var t=Math.imul(seed^seed>>>15,1|seed);t=t+Math.imul(t^t>>>7,61|t)^t;return((t^t>>>14)>>>0)/4294967296;};}
+// Horizon exactly as a program reading the file sees it: the file's points joined by straight lines.
+function profileFromPoints(pts){
+  var n=pts.length; if(!n) return null;
+  var N=3600, a=new Float64Array(N), hi=0;
+  for(var i=0;i<N;i++){
+    var d=i*360/N; while(hi<n&&pts[hi][0]<d) hi++;
+    var b=pts[hi%n], p=pts[(hi-1+n)%n], span=mod(b[0]-p[0],360), t=span>1e-9?mod(d-p[0],360)/span:0;
+    a[i]=n===1?p[1]:p[1]+(b[1]-p[1])*Math.min(1,t);
+  }
+  var f=function(az){ var x=mod(az,360)*N/360, i=Math.floor(x), t=x-i; i%=N; return a[i]+(a[(i+1)%N]-a[i])*t; };
+  f.max=-90; for(i=0;i<N;i++) if(a[i]>f.max) f.max=a[i];
+  return f;
+}
+// Draws ground and trees. Everything is clipped to the area under the horizon, so no pixel above the line is touched.
+// o: leftAz (azimuth at x=0), altTop, altBot (altitudes at top and bottom rows), style, seed
+function drawLandscape(ctx,W,H,prof,o){
+  var r=rng(o.seed||1), px=W/360, py=H/(o.altTop-o.altBot), TAU=Math.PI*2, i, u;
+  function Y(al){return (o.altTop-al)*py;}
+  function hU(u){return prof(u+o.leftAz);}
+  var n=Math.min(Math.max(W,720),2880);
+  function under(drop){
+    ctx.beginPath(); ctx.moveTo(-4,H+4); ctx.lineTo(-4,Y(hU(0)-(drop?drop(0):0)));
+    for(i=0;i<=n;i++){u=i/n*360; ctx.lineTo(u*px,Y(hU(u)-(drop?drop(u):0)));}
+    ctx.lineTo(W+4,Y(hU(0)-(drop?drop(0):0))); ctx.lineTo(W+4,H+4); ctx.closePath();
+  }
+  ctx.save(); under(null); ctx.clip();
+  // 1. thin see-through fringe of outer twigs right up to the measured line
+  ctx.fillStyle='rgba(15,24,17,0.55)'; ctx.fillRect(0,0,W,H);
+  // 2. solid canopy just below it
+  var p1=r()*TAU,p2=r()*TAU,p3=r()*TAU;
+  function fringe(u){ var h=Math.max(0,hU(u)), d=Math.min(2.4,Math.max(0.12,h*0.22)), a=u*Math.PI/180;
+    return d*Math.max(0.06,0.5+0.26*Math.sin(7*a+p1)+0.2*Math.sin(23*a+p2)+0.16*Math.sin(61*a+p3)); }
+  var g=ctx.createLinearGradient(0,Y(Math.max(prof.max,5)),0,Y(0));
+  g.addColorStop(0,'#101c13'); g.addColorStop(1,'#070c08');
+  under(fringe); ctx.fillStyle=g; ctx.fill();
+  // 3. rows of trees, back row first with its tips on the line
+  function tree(x,ty,hp,hw,con,fill){
+    var P=new Path2D(), j;
+    if(con){
+      var t=5+Math.floor(r()*4), L=[], Rr=[];
+      for(j=1;j<=t;j++){ var w=hw*Math.pow(j/t,0.85); L.push(w*(0.8+0.35*r())); Rr.push(w*(0.8+0.35*r())); }
+      var bh=hp*0.9; P.moveTo(x,ty);
+      for(j=1;j<=t;j++){ var yj=ty+bh*j/t; P.lineTo(x-L[j-1],yj); if(j<t) P.lineTo(x-L[j-1]*0.45,yj-bh*0.015); }
+      P.lineTo(x-hw*0.07,ty+bh); P.lineTo(x-hw*0.07,ty+hp); P.lineTo(x+hw*0.07,ty+hp); P.lineTo(x+hw*0.07,ty+bh);
+      for(j=t;j>=1;j--){ var yk=ty+bh*j/t; if(j<t) P.lineTo(x+Rr[j-1]*0.45,yk-bh*0.015); P.lineTo(x+Rr[j-1],yk); }
+      P.closePath();
+    } else {
+      var ch=hp*0.72, cy=ty+ch*0.52, m=6+Math.floor(r()*4);
+      P.ellipse(x,ty+ch*0.3,hw*0.5,ch*0.3,0,0,TAU);
+      for(j=0;j<m;j++){ var a=j/m*TAU+r(), bx=x+Math.cos(a)*hw*0.52*(0.7+0.4*r()), by=cy+Math.sin(a)*ch*0.24;
+        var rx=hw*0.42*(0.75+0.45*r()), ry=ch*0.27*(0.75+0.45*r()); P.moveTo(bx+rx,by); P.ellipse(bx,by,rx,ry,0,0,TAU); }
+      P.moveTo(x+hw*0.6,cy); P.ellipse(x,cy,hw*0.6,ch*0.36,0,0,TAU);
+      P.rect(x-hw*0.06,ty+ch*0.7,hw*0.12,hp-ch*0.7);
+    }
+    ctx.fillStyle=fill; ctx.fill(P);
+    if(x-hw*1.2<0){ctx.save();ctx.translate(W,0);ctx.fill(P);ctx.restore();}
+    if(x+hw*1.2>W){ctx.save();ctx.translate(-W,0);ctx.fill(P);ctx.restore();}
+  }
+  for(var k=0;k<7;k++){
+    u=r()*1.5;
+    while(u<360){
+      var h=hU(u), gap=Math.min(6,Math.max(1.1,h*0.2)), tip=k===0?h:h-gap*(k-0.3+0.6*r());
+      var Hd=Math.min(24,Math.max(1.3,Math.max(h,2)*(k===0?0.22+0.3*r():0.3+0.4*r())));
+      var con=o.style==='conifer'?true:(o.style==='broadleaf'?false:r()<0.6);
+      var wd=Hd*(con?0.3+0.12*r():0.62+0.25*r());
+      var wAz=wd/Math.cos(Math.min(75,Math.max(0,tip))*Math.PI/180);
+      if(k===0||tip>0.25){
+        var Lt=(con?5.5:7.5)+Math.max(0,3-k)*1.5+r()*2.5, hue=con?140+r()*24:98+r()*30;
+        tree(u*px,Y(tip),Hd*py,wAz*px/2,con,'hsl('+hue.toFixed(0)+','+(con?30:27)+'%,'+Lt.toFixed(1)+'%)');
+      }
+      u+=wAz*(k===0?0.2+0.25*r():0.4+0.5*r());
+    }
+  }
+  // 4. ground from the level horizon down to the nadir
+  var gg=ctx.createLinearGradient(0,Y(0),0,Y(-90));
+  gg.addColorStop(0,'#0c110b'); gg.addColorStop(0.12,'#0a0d08'); gg.addColorStop(1,'#060705');
+  ctx.fillStyle=gg; ctx.fillRect(0,Y(0),W,H-Y(0)+1);
+  ctx.restore();
+}
+/*LS-END*/
+var CRCT=null;
+function crc32(b){ if(!CRCT){CRCT=new Uint32Array(256);for(var n=0;n<256;n++){var c=n;for(var k=0;k<8;k++)c=c&1?0xEDB88320^(c>>>1):c>>>1;CRCT[n]=c>>>0;}}
+  var crc=-1; for(var i=0;i<b.length;i++) crc=CRCT[(crc^b[i])&255]^(crc>>>8); return (crc^-1)>>>0; }
+function strBytes(s){ if(window.TextEncoder) return new TextEncoder().encode(s); var a=new Uint8Array(s.length); for(var i=0;i<s.length;i++)a[i]=s.charCodeAt(i)&255; return a; }
+function zipStore(files){ // uncompressed zip; the PNG is already compressed
+  var parts=[], cen=[], off=0, d=new Date();
+  var dt=((d.getFullYear()-1980)<<9)|((d.getMonth()+1)<<5)|d.getDate(), tm=(d.getHours()<<11)|(d.getMinutes()<<5)|(d.getSeconds()>>1);
+  files.forEach(function(f){
+    var nm=strBytes(f.name), crc=crc32(f.data), sz=f.data.length;
+    var h=new DataView(new ArrayBuffer(30)); h.setUint32(0,0x04034b50,true); h.setUint16(4,20,true); h.setUint16(6,0,true); h.setUint16(8,0,true);
+    h.setUint16(10,tm,true); h.setUint16(12,dt,true); h.setUint32(14,crc,true); h.setUint32(18,sz,true); h.setUint32(22,sz,true); h.setUint16(26,nm.length,true); h.setUint16(28,0,true);
+    parts.push(h.buffer,nm,f.data);
+    var c=new DataView(new ArrayBuffer(46)); c.setUint32(0,0x02014b50,true); c.setUint16(4,20,true); c.setUint16(6,20,true); c.setUint16(8,0,true); c.setUint16(10,0,true);
+    c.setUint16(12,tm,true); c.setUint16(14,dt,true); c.setUint32(16,crc,true); c.setUint32(20,sz,true); c.setUint32(24,sz,true); c.setUint16(28,nm.length,true);
+    c.setUint16(30,0,true); c.setUint16(32,0,true); c.setUint16(34,0,true); c.setUint16(36,0,true); c.setUint32(38,0,true); c.setUint32(42,off,true);
+    cen.push(c.buffer,nm); off+=30+nm.length+sz;
+  });
+  var csz=0; cen.forEach(function(x){csz+=x.byteLength;});
+  var e=new DataView(new ArrayBuffer(22)); e.setUint32(0,0x06054b50,true); e.setUint16(8,files.length,true); e.setUint16(10,files.length,true); e.setUint32(12,csz,true); e.setUint32(16,off,true);
+  return new Blob(parts.concat(cen,[e.buffer]),{type:'application/zip'});
+}
+function downloadBlob(blob,name){
+  var url=URL.createObjectURL(blob), a=document.createElement('a'); a.href=url; a.download=name; document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(function(){URL.revokeObjectURL(url);},8000);
+}
+function saveBlob(blob,name){
+  var file=null; try{ file=new File([blob],name,{type:blob.type}); }catch(e){}
+  if(file&&navigator.canShare&&navigator.canShare({files:[file]})) navigator.share({files:[file],title:name}).catch(function(err){ if(err&&err.name!=='AbortError') downloadBlob(blob,name); });
+  else downloadBlob(blob,name);
+}
+var ls={seed:load('hrz.lsSeed',11)||11,zip:null,png:null,name:''};
+function lsProfile(){ return profileFromPoints(parseHrz($('expTxt').value)); }
+function lsSlug(){ return ($('lsName').value.trim().replace(/[^A-Za-z0-9]+/g,'_').replace(/^_+|_+$/g,'')||'horizon').slice(0,40); }
+function lsReset(){ ls.zip=null; ls.png=null; $('lsBuild').textContent='Build landscape package'; $('lsBuild').disabled=false; $('lsPng').disabled=true; $('lsInfo').textContent=''; }
+function refreshLandscape(){
+  lsReset();
+  var c=$('lsPrev'), rect=c.getBoundingClientRect(); if(!rect.width) return;
+  var k=Math.min(window.devicePixelRatio||1,3), w=Math.round(rect.width*k), h=Math.round(rect.height*k);
+  c.width=w; c.height=h; var ctx=c.getContext('2d');
+  var sky=ctx.createLinearGradient(0,0,0,h); sky.addColorStop(0,'#0a1230'); sky.addColorStop(1,'#243a63'); ctx.fillStyle=sky; ctx.fillRect(0,0,w,h);
+  var sr=rng(5); ctx.fillStyle='#fff'; for(var i=0;i<140;i++){ ctx.globalAlpha=0.3+0.7*sr(); ctx.fillRect(sr()*w,sr()*h,k,k); } ctx.globalAlpha=1;
+  var prof=lsProfile(); if(!prof) return;
+  var top=Math.max(25,Math.ceil((prof.max+8)/5)*5);
+  drawLandscape(ctx,w,h,prof,{leftAz:0,altTop:top,altBot:-4,style:$('lsStyle').value,seed:ls.seed});
+  ctx.font=(10*k)+'px ui-monospace,Menlo,monospace'; ctx.textBaseline='bottom'; ctx.fillStyle='rgba(255,255,255,.8)';
+  [['N',0],['E',90],['S',180],['W',270]].forEach(function(l){ ctx.textAlign=l[1]?'center':'left'; ctx.fillText(l[0],l[1]/360*w+(l[1]?0:3*k),h-2*k); });
+}
+function lsIni(){
+  var nm=$('lsName').value.replace(/[\r\n]/g,' ').trim()||'My Horizon';
+  return ['[landscape]','name = '+nm,'author = Horizon Sweep','description = Measured horizon with a generated tree line. Azimuths are from true north.',
+    'type = spherical','maptex = horizon.png','angle_rotatez = 0','polygonal_horizon_list = horizon.txt','polygonal_horizon_list_mode = azDeg_altDeg','polygonal_angle_rotatez = 0']
+    .concat($('lsLine').checked?['horizon_line_color = 1.0,0.6,0.0']:[]).join('\r\n')+'\r\n';
+}
+function lsBuild(){
+  var prof=lsProfile(); if(!prof){ toast('No horizon to draw yet'); return; }
+  var W=+$('lsSize').value, H=W/2, t0=performance.now(), cv=document.createElement('canvas'); cv.width=W; cv.height=H;
+  var ctx=cv.getContext('2d'); if(!ctx){ toast('This device could not make an image that large. Try the smaller size.'); return; }
+  drawLandscape(ctx,W,H,prof,{leftAz:90,altTop:90,altBot:-90,style:$('lsStyle').value,seed:ls.seed});
+  var tDraw=performance.now()-t0, txt=$('expTxt').value, slug=lsSlug();
+  $('lsBuild').disabled=true; $('lsBuild').textContent='Building…';
+  cv.toBlob(function(png){
+    cv.width=cv.height=0;
+    if(!png){ lsReset(); toast('Could not encode the image. Try the smaller size.'); return; }
+    var fr=new FileReader();
+    fr.onload=function(){
+      ls.png=png; ls.name=slug;
+      ls.zip=zipStore([{name:'landscape.ini',data:strBytes(lsIni())},{name:'horizon.png',data:new Uint8Array(fr.result)},{name:'horizon.txt',data:strBytes(txt)}]);
+      $('lsBuild').disabled=false; $('lsBuild').textContent='Save '+slug+'.zip'; $('lsPng').disabled=false;
+      $('lsInfo').textContent=W+' × '+H+' image drawn in '+Math.round(tDraw)+' ms, ready in '+Math.round(performance.now()-t0)+' ms. Package size '+(ls.zip.size/1048576).toFixed(2)+' MB. Tap Save.';
+    };
+    fr.onerror=function(){ lsReset(); toast('Could not read the image back'); };
+    fr.readAsArrayBuffer(png);
+  },'image/png');
 }
 function download(txt){
   var url=URL.createObjectURL(new Blob([txt],{type:'text/plain'}));
@@ -548,7 +724,7 @@ document.addEventListener('touchend',function(e){
 
 $('rec').addEventListener('click',function(){ if(recording) stopRec(); else startRec(); });
 $('setBtn').addEventListener('click',function(){openSheet('setSheet');});
-$('expBtn').addEventListener('click',function(){refreshExport();openSheet('expSheet');});
+$('expBtn').addEventListener('click',function(){refreshExport();openSheet('expSheet');refreshLandscape();});
 function resetAll(){ for(var i=0;i<360;i++)bins[i]=NaN; saveBins(); stopRec(); }
 function parseHrz(txt){
   var pts=[], lines=String(txt).split(/\r?\n|\r/);
@@ -614,6 +790,11 @@ $('syncBtn').addEventListener('click',function(){
 $('unsyncBtn').addEventListener('click',function(){ manualOffset=null; closeSheets(); toast('Using compass'); });
 
 ['stepSel','smoothChk','maxChk','clampChk'].forEach(function(id){$(id).addEventListener('change',refreshExport);});
+['lsStyle','lsSize','lsLine'].forEach(function(id){$(id).addEventListener('change',refreshLandscape);});
+$('lsName').addEventListener('input',lsReset);
+$('lsSeed').addEventListener('click',function(){ ls.seed=(ls.seed*7+13)%100003; store('hrz.lsSeed',ls.seed); refreshLandscape(); });
+$('lsBuild').addEventListener('click',function(){ if(ls.zip) saveBlob(ls.zip,ls.name+'.zip'); else lsBuild(); });
+$('lsPng').addEventListener('click',function(){ if(ls.png) saveBlob(ls.png,ls.name+'.png'); });
 $('dlBtn').addEventListener('click',function(){download($('expTxt').value);});
 $('shareBtn').addEventListener('click',function(){
   var txt=$('expTxt').value, file=null;
