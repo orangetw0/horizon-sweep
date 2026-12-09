@@ -47,8 +47,16 @@ button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-vis
 #drop.over{border-color:var(--line);background:rgba(255,176,0,.06)}
 .tag{display:inline-block;font-size:12px;font-weight:600;border-radius:999px;padding:3px 10px;border:1px solid var(--edge);color:var(--dim)}
 .tag.own{border-color:var(--line);color:var(--line)}
-#prev{width:100%;height:380px;display:block;border-radius:10px;border:1px solid var(--edge);background:#0a1230}
-@media (max-width:860px){#prev{height:240px}}
+#prev{width:100%;height:170px;display:block;border-radius:10px;border:1px solid var(--edge);background:#0a1230}
+#view{position:relative;width:100%;height:460px;border-radius:10px;border:1px solid var(--edge);overflow:hidden;background:#0a1230;touch-action:none;cursor:grab}
+#view.drag{cursor:grabbing}
+#view canvas{position:absolute;inset:0;width:100%;height:100%;display:block}
+#ov{pointer-events:none}
+@media (max-width:860px){#view{height:320px}}
+.mini{height:34px;padding:0 12px;font-size:14px}
+.vrow{display:flex;gap:14px;align-items:center;flex-wrap:wrap;font-size:14px}
+.vrow label{display:flex;gap:8px;align-items:center;font-weight:500}
+.vrow input[type=range]{width:130px}
 #msg{font-size:14px;min-height:20px}
 #msg.err{color:var(--rec)}
 ol{margin:0;padding-left:20px;font-size:14px;line-height:1.55;color:var(--ink)}
@@ -94,7 +102,18 @@ hr{border:0;border-top:1px solid var(--edge);margin:0;width:100%}
     </div>
 
     <div class="panel">
-      <h2>Preview, north at the left edge</h2>
+      <h2>Look around</h2>
+      <div id="view" tabindex="0" aria-label="360 degree view of the landscape. Drag or use the arrow keys to look around."><canvas id="gl"></canvas><canvas id="ov"></canvas></div>
+      <div class="vrow">
+        <span id="look" style="font-family:var(--mono);font-size:13px;color:var(--dim);min-width:190px"></span>
+        <button class="btn mini" id="vNorth" type="button">Face north</button>
+        <button class="btn mini" id="vOut" type="button" aria-label="Zoom out">−</button>
+        <button class="btn mini" id="vIn" type="button" aria-label="Zoom in">+</button>
+        <label><input type="checkbox" id="vLine" checked style="width:18px;height:18px;accent-color:var(--line)"> Measured line</label>
+        <label for="vBright">Brightness <input id="vBright" type="range" min="1" max="6" step="0.25" value="2"></label>
+      </div>
+      <small id="vNote">Drag to look around, scroll or pinch to zoom. This is the same panorama the package will contain, wrapped around you as Stellarium will show it. Brightness and the orange line only affect this view.</small>
+      <h2>Whole horizon, north at the left edge</h2>
       <canvas id="prev"></canvas>
       <small id="stats"></small>
       <hr>
@@ -147,9 +166,108 @@ function render(){
   labels();
   var pts=HS.parseHrz($('txt').value), prof=HS.profileFromPoints(pts);
   var s=HS.drawPreview($('prev'),prof,opts());
+  viewTexture(prof);
   if(!prof){ $('stats').textContent='No azimuth and altitude pairs found in the horizon data.'; return; }
   $('stats').textContent=pts.length+' points, highest '+prof.max.toFixed(1)+'°. '+(s?HS.gapText(s):'');
 }
+/* ---------- 360 degree viewer ---------- */
+var V={yaw:0,pitch:24,fov:80,ok:false,prof:null,dirty:true,tc:null,size:4096};
+var view=$('view'), glc=$('gl'), ov=$('ov'), gl=null, U={}, D2R=Math.PI/180;
+function initGL(){
+  try{ gl=glc.getContext('webgl',{antialias:false,alpha:false})||glc.getContext('experimental-webgl',{antialias:false,alpha:false}); }catch(e){ gl=null; }
+  if(!gl) return false;
+  function sh(type,src){ var o=gl.createShader(type); gl.shaderSource(o,src); gl.compileShader(o); if(!gl.getShaderParameter(o,gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(o)); return o; }
+  try{
+    var p=gl.createProgram();
+    gl.attachShader(p,sh(gl.VERTEX_SHADER,'attribute vec2 a;void main(){gl_Position=vec4(a,0.0,1.0);}'));
+    gl.attachShader(p,sh(gl.FRAGMENT_SHADER,[
+      '#ifdef GL_FRAGMENT_PRECISION_HIGH','precision highp float;','#else','precision mediump float;','#endif',
+      'uniform sampler2D t;uniform vec2 res;uniform vec3 R;uniform vec3 Up;uniform vec3 F;uniform float f;uniform float bright;',
+      'float hash(vec3 p){p=fract(p*0.3183099+0.1);p*=17.0;return fract(p.x*p.y*p.z*(p.x+p.y+p.z));}',
+      'void main(){',
+      ' vec2 p=(gl_FragCoord.xy*2.0-res)/res.y;',
+      ' vec3 d=normalize(p.x*R+p.y*Up+f*F);',
+      ' float az=atan(d.x,d.y);float alt=asin(clamp(d.z,-1.0,1.0));',
+      ' vec4 c=texture2D(t,vec2(fract(az/6.2831853-0.25),0.5-alt/3.14159265));',
+      ' float k=clamp(alt/1.5707963,0.0,1.0);',
+      ' vec3 sky=mix(vec3(0.13,0.21,0.36),vec3(0.03,0.05,0.14),pow(k,0.6));',
+      ' vec3 q=d*90.0;vec3 id=floor(q);float h=hash(id);',
+      ' float s=step(0.992,h)*smoothstep(0.24,0.0,length(fract(q)-0.5));',
+      ' sky+=vec3(s)*(0.45+0.55*fract(h*57.0));',
+      ' gl_FragColor=vec4(mix(sky,min(c.rgb*bright,vec3(1.0)),c.a),1.0);',
+      '}'].join('\n')));
+    gl.linkProgram(p); if(!gl.getProgramParameter(p,gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(p));
+    gl.useProgram(p);
+    var b=gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER,b); gl.bufferData(gl.ARRAY_BUFFER,new Float32Array([-1,-1,1,-1,-1,1,1,1]),gl.STATIC_DRAW);
+    var loc=gl.getAttribLocation(p,'a'); gl.enableVertexAttribArray(loc); gl.vertexAttribPointer(loc,2,gl.FLOAT,false,0,0);
+    ['t','res','R','Up','F','f','bright'].forEach(function(n){U[n]=gl.getUniformLocation(p,n);});
+    gl.bindTexture(gl.TEXTURE_2D,gl.createTexture());
+    gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.LINEAR); gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MAG_FILTER,gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_S,gl.REPEAT); gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_T,gl.CLAMP_TO_EDGE);
+    gl.uniform1i(U.t,0);
+    V.size=Math.min(4096,gl.getParameter(gl.MAX_TEXTURE_SIZE)||2048);
+    return true;
+  }catch(e){ gl=null; return false; }
+}
+function viewTexture(prof){
+  V.prof=prof; if(!V.ok) return;
+  if(!V.tc){ V.tc=document.createElement('canvas'); V.tc.width=V.size; V.tc.height=V.size/2; }
+  var c=V.tc.getContext('2d'); c.clearRect(0,0,V.tc.width,V.tc.height);
+  if(prof){ var o=opts(); o.leftAz=90; o.altTop=90; o.altBot=-90; HS.drawLandscape(c,V.tc.width,V.tc.height,prof,o); }
+  gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,gl.RGBA,gl.UNSIGNED_BYTE,V.tc);
+  V.dirty=true; requestAnimationFrame(drawView);
+}
+function cam(){
+  var a=V.yaw*D2R, e=V.pitch*D2R, ca=Math.cos(a), sa=Math.sin(a), ce=Math.cos(e), se=Math.sin(e);
+  return {F:[sa*ce,ca*ce,se],R:[ca,-sa,0],Up:[-sa*se,-ca*se,ce],f:1/Math.tan(V.fov*D2R/2)};
+}
+function drawView(){
+  if(!V.ok||!V.dirty) return; V.dirty=false;
+  var r=view.getBoundingClientRect(), k=Math.min(window.devicePixelRatio||1,2), w=Math.max(2,Math.round(r.width*k)), h=Math.max(2,Math.round(r.height*k));
+  if(glc.width!==w||glc.height!==h){ glc.width=w; glc.height=h; ov.width=w; ov.height=h; }
+  var c=cam(); gl.viewport(0,0,w,h);
+  gl.uniform2f(U.res,w,h); gl.uniform3fv(U.R,c.R); gl.uniform3fv(U.Up,c.Up); gl.uniform3fv(U.F,c.F); gl.uniform1f(U.f,c.f); gl.uniform1f(U.bright,+$('vBright').value);
+  gl.drawArrays(gl.TRIANGLE_STRIP,0,4);
+  // labels and the measured line
+  var x=ov.getContext('2d'); x.clearRect(0,0,w,h);
+  function P(az,al){ var A=az*D2R,E=al*D2R,ce=Math.cos(E),wx=Math.sin(A)*ce,wy=Math.cos(A)*ce,wz=Math.sin(E);
+    var z=wx*c.F[0]+wy*c.F[1]+wz*c.F[2]; if(z<0.08) return null;
+    var px=wx*c.R[0]+wy*c.R[1], py=wx*c.Up[0]+wy*c.Up[1]+wz*c.Up[2];
+    return [w/2+px/z*c.f*h/2, h/2-py/z*c.f*h/2]; }
+  if($('vLine').checked&&V.prof){ x.strokeStyle='rgba(255,176,0,.8)'; x.lineWidth=1.2*k; x.beginPath(); var pen=false;
+    for(var a=0;a<=360;a+=0.5){ var q=P(a,V.prof(a)); if(!q||q[0]<-w||q[0]>2*w){pen=false;continue;} if(pen) x.lineTo(q[0],q[1]); else {x.moveTo(q[0],q[1]);pen=true;} } x.stroke(); }
+  x.textAlign='center'; x.textBaseline='middle';
+  [['N',0],['NE',45],['E',90],['SE',135],['S',180],['SW',225],['W',270],['NW',315]].forEach(function(l){
+    var q=P(l[1],-3); if(!q) return; var big=l[0].length===1; x.font=(big?'700 ':'')+((big?15:11)*k)+'px ui-monospace,Menlo,monospace';
+    x.fillStyle=big?'#ffb000':'rgba(255,255,255,.75)'; x.fillText(l[0],q[0],q[1]); });
+  $('look').textContent='Looking az '+(((V.yaw%360)+360)%360).toFixed(0)+'°, alt '+V.pitch.toFixed(0)+'°, field '+V.fov.toFixed(0)+'°';
+}
+function redraw(){ V.dirty=true; requestAnimationFrame(drawView); }
+function clampView(){ V.pitch=Math.max(-25,Math.min(89,V.pitch)); V.fov=Math.max(20,Math.min(115,V.fov)); }
+var ptrs={}, pinch=0;
+view.addEventListener('pointerdown',function(e){ ptrs[e.pointerId]=[e.clientX,e.clientY]; try{view.setPointerCapture(e.pointerId);}catch(x){} view.classList.add('drag'); pinch=0; });
+view.addEventListener('pointermove',function(e){
+  var p=ptrs[e.pointerId]; if(!p) return;
+  var ids=Object.keys(ptrs), hgt=view.getBoundingClientRect().height||1;
+  if(ids.length>=2){ ptrs[e.pointerId]=[e.clientX,e.clientY]; var a=ptrs[ids[0]], b=ptrs[ids[1]], d=Math.hypot(a[0]-b[0],a[1]-b[1]);
+    if(pinch&&d) V.fov*=pinch/d; pinch=d; }
+  else { var s=V.fov/hgt; V.yaw-=(e.clientX-p[0])*s; V.pitch+=(e.clientY-p[1])*s; ptrs[e.pointerId]=[e.clientX,e.clientY]; }
+  clampView(); redraw();
+});
+function up(e){ delete ptrs[e.pointerId]; pinch=0; if(!Object.keys(ptrs).length) view.classList.remove('drag'); }
+view.addEventListener('pointerup',up); view.addEventListener('pointercancel',up);
+view.addEventListener('wheel',function(e){ e.preventDefault(); V.fov*=Math.exp(e.deltaY*0.0012); clampView(); redraw(); },{passive:false});
+view.addEventListener('keydown',function(e){ var s=V.fov/12, k=e.key;
+  if(k==='ArrowLeft') V.yaw-=s; else if(k==='ArrowRight') V.yaw+=s; else if(k==='ArrowUp') V.pitch+=s; else if(k==='ArrowDown') V.pitch-=s;
+  else if(k==='+'||k==='=') V.fov*=0.9; else if(k==='-') V.fov*=1.1; else return;
+  e.preventDefault(); clampView(); redraw(); });
+$('vNorth').addEventListener('click',function(){ V.yaw=0; V.pitch=24; redraw(); });
+$('vIn').addEventListener('click',function(){ V.fov*=0.85; clampView(); redraw(); });
+$('vOut').addEventListener('click',function(){ V.fov*=1.18; clampView(); redraw(); });
+$('vLine').addEventListener('change',redraw); $('vBright').addEventListener('input',redraw);
+V.ok=initGL();
+if(!V.ok){ view.style.display='none'; $('vNorth').parentNode.style.display='none'; $('vNote').textContent='The 360° view needs WebGL, which this browser did not provide. The flat chart below still shows the whole horizon.'; }
+
 var timer=null;
 function later(){ clearTimeout(timer); timer=setTimeout(render,120); }
 
@@ -179,7 +297,7 @@ $('txt').addEventListener('input',function(){ st.own=true; store('ls.text',this.
 $('name').addEventListener('input',function(){ store('ls.name',this.value); });
 $('line').addEventListener('change',function(){ store('ls.line',this.checked); });
 $('seed').addEventListener('click',function(){ st.seed=(st.seed*7+13)%100003; store('ls.seed',st.seed); render(); });
-window.addEventListener('resize',later);
+window.addEventListener('resize',function(){ redraw(); later(); });
 
 function download(blob,name){
   var url=URL.createObjectURL(blob), a=document.createElement('a'); a.href=url; a.download=name; document.body.appendChild(a); a.click(); a.remove();
